@@ -4,14 +4,22 @@
   "scripts": {
     "test:api": "bun run scripts/test-api.ts",
     "test:chat": "bun run scripts/test-api.ts chat",
-    "test:models": "bun run scripts/test-api.ts models"
+    "test:models": "bun run scripts/test-api.ts models",
+    "dev:server": "bun run --watch src/server.ts",
+    "dev:worker": "wrangler dev",
+    "dev:worker:remote": "wrangler dev --remote",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "ai": "^4.0.0",
-    "@ai-sdk/openai-compatible": "^0.2.0"
+    "@ai-sdk/openai-compatible": "^0.2.0",
+    "hono": "^4.6.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101.0",
     "@types/bun": "latest",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "wrangler": "^3.80.0"
   }
 }

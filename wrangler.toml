@@ -1,0 +1,27 @@
+name = "cf-play-agent"
+main = "src/worker.ts"
+compatibility_date = "2026-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Smart placement: lets Cloudflare position the Worker close to its backend
+# services (the company internal API) rather than the user, which matters
+# when the upstream is far away (e.g. in China).
+[placement]
+mode = "smart"
+
+[vars]
+OPENAI_MODEL = "gpt-5.4"
+
+# Secrets — DO NOT put these in this file. Set them with:
+#   bunx wrangler secret put OPENAI_API_KEY
+#   bunx wrangler secret put OPENAI_BASE_URL
+#   bunx wrangler secret put AI_GATEWAY_BASE_URL   # optional
+
+# ── Optional: Workers VPC / Mesh service binding ──────────────────────────
+# Once a Mesh node is registered inside the company network and a VPC
+# service is published, uncomment the binding below. The Worker will then
+# route fetches through env.PRIVATE_API automatically.
+#
+# [[vpc_services]]
+# binding = "PRIVATE_API"
+# service = "internal-llm-api"
