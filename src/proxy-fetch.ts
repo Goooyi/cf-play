@@ -9,15 +9,20 @@
 // need this file at all — Workers reach private networks via Mesh/Tunnel
 // service bindings, not via HTTP proxies.
 
+type FetchFn = (
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
 export function makeHostScopedFetch(opts: {
   proxiedHosts: string[];
   proxyUrl: string;
-  baseFetch?: typeof fetch;
-}): typeof fetch {
-  const base = opts.baseFetch ?? fetch;
+  baseFetch?: FetchFn;
+}): FetchFn {
+  const base: FetchFn = opts.baseFetch ?? (fetch as FetchFn);
   const hosts = new Set(opts.proxiedHosts);
 
-  return ((input, init) => {
+  return (input, init) => {
     const url =
       typeof input === "string"
         ? input
@@ -28,13 +33,15 @@ export function makeHostScopedFetch(opts: {
     const hostname = new URL(url).hostname;
 
     if (hosts.has(hostname)) {
-      // Bun honors the `proxy` field on RequestInit. TS's lib.dom types
-      // don't know about it, so we widen with `as any` only at the boundary.
-      return base(input as RequestInfo, {
+      // Bun honors the `proxy` field on its fetch init. TS's RequestInit
+      // type (DOM and Workers variants) doesn't include it, so we cast
+      // through `unknown` at this single boundary.
+      const initWithProxy = {
         ...init,
         proxy: opts.proxyUrl,
-      } as RequestInit);
+      } as unknown as RequestInit;
+      return base(input, initWithProxy);
     }
-    return base(input as RequestInfo, init);
-  }) as typeof fetch;
+    return base(input, init);
+  };
 }

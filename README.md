@@ -1,113 +1,147 @@
 # cf-play
 
 A minimal TypeScript playground for talking to an internal, OpenAI-compatible
-LLM endpoint that lives behind a corporate VPN — first as a local Bun script,
-later as a Cloudflare Worker.
+LLM endpoint that lives behind a corporate VPN. Designed so the **same agent
+code** can be deployed four different ways — Cloudflare Worker (with Mesh or
+Tunnel) or Bun on a server you control (with Tunnel or direct DNS) — and
+swapped without rewriting the business logic.
 
-## Architecture
+## Deployment options
+
+| # | Runtime | Public-facing | Private-API path | When it's right |
+|---|---|---|---|---|
+| 1 | CF Worker | CF edge | **Mesh + VPC binding** | Multiple internal services or want network-level mesh across clouds. |
+| 2 | CF Worker | CF edge | **Cloudflare Tunnel** to one origin | Single internal endpoint, want CF agent primitives (DOs, etc.) |
+| 3 | Bun on company VPS | **CF Tunnel** terminates at your VPS | Direct, in-process (same network) | Audience global, API in China — keep LLM call in-China, expose globally. |
+| 4 | Bun on company VPS | DNS only → public IP | Direct, in-process | Audience **and** API in China; want zero CF in the data path. |
+
+Same code covers all four. The choice is configuration:
+
+- **Options 1, 2** → `src/worker.ts` (`bun run deploy`). Pick Mesh vs Tunnel
+  in `wrangler.toml` / via `OPENAI_BASE_URL`.
+- **Options 3, 4** → `src/server.ts` (`bun run dev:server` for local;
+  copy code to your VPS for prod). Pick Tunnel vs direct DNS in your DNS
+  provider — code is identical.
+
+For a single endpoint with a beginner-friendly setup, **Option 2 (Tunnel)**
+is the recommended default on the CF side.
+
+## Architecture (Option 2 — recommended)
 
 ```
-┌─────────────────────────────┐
-│ Cloudflare Worker (Agent)   │  src/worker.ts
-│  - Vercel AI SDK            │
-│  - business logic           │
-└────────────┬────────────────┘
-             │ fetch (injected)
-             ▼
-┌─────────────────────────────┐
-│ Cloudflare AI Gateway       │  (optional, recommended)
-│  - cache, retries, logs,    │
-│    cost tracking            │
-└────────────┬────────────────┘
-             │
-             ▼
-┌─────────────────────────────┐
-│ Cloudflare Mesh + Workers   │  identity-based private network
-│ VPC binding (env.PRIVATE_API)│
-└────────────┬────────────────┘
-             │  (private, never crosses public internet)
-             ▼
-┌─────────────────────────────┐
-│ Mesh node inside corp net   │  cloudflared / mesh agent
-└────────────┬────────────────┘
-             │
-             ▼
-┌─────────────────────────────┐
-│ Company OpenAI-compatible   │
-│ API (the one you can only   │
-│ hit on VPN today)           │
-└─────────────────────────────┘
+┌─────────────────┐    ┌──────────────────┐    ┌──────────────────┐
+│ User (anywhere) │───▶│ CF edge + Worker │───▶│ Cloudflare Tunnel│
+└─────────────────┘    │  (src/worker.ts) │    │  (public hostname│
+                       └──────────────────┘    │   you own)       │
+                                               └────────┬─────────┘
+                                                        │ outbound TLS
+                                                        ▼
+                                               ┌──────────────────┐
+                                               │ cloudflared      │
+                                               │ daemon on company│
+                                               │ VPS              │
+                                               └────────┬─────────┘
+                                                        │ on corp network
+                                                        ▼
+                                               ┌──────────────────┐
+                                               │ internal LLM API │
+                                               └──────────────────┘
 ```
 
-Three layers, separately replaceable:
-
-1. **Connectivity** — Cloudflare Mesh + Workers VPC binding gives the Worker
-   private network reach to the internal API. Replaces the old "Cloudflare
-   Tunnel + DNS gymnastics" pattern from before Agents Week 2026.
-2. **Operational** — AI Gateway sits between the Worker and the LLM. Adds
-   caching, retries, observability. Orthogonal to connectivity.
-3. **Application** — the Worker handler itself. Thin: it builds a config from
-   the env, hands it to `createClient()`, and forwards HTTP routes.
+For Option 4 the picture collapses: user → DNS → company VPS running
+`src/server.ts` → internal LLM API on the same network.
 
 ## Layout
 
 ```
 src/
-  api.ts        ← pure, runtime-agnostic. Exports createClient(config).
-  config.ts     ← env loader for Bun scripts (process.env).
-  worker.ts     ← Cloudflare Worker handler. Builds config from env bindings.
+  api.ts          ← pure logic. createClient(config) for single-shot calls.
+  agent.ts        ← multi-turn agent loop with tools. Runtime-agnostic.
+  app.ts          ← Hono routes. Same instance runs on Bun and Workers.
+  config.ts       ← env loader (Bun side). Includes hostname-scoped proxy.
+  proxy-fetch.ts  ← per-host fetch wrapper. Replaces global HTTPS_PROXY.
+  worker.ts       ← CF Worker adapter. Builds config from env bindings.
+  server.ts       ← Bun adapter. Builds config from process.env.
 scripts/
-  test-api.ts   ← Bun CLI: bun run test:api [chat|models]
-wrangler.toml   ← Worker config (placement, bindings, vars).
+  test-api.ts     ← Bun CLI: bun run test:api [chat|models]
+wrangler.toml     ← Worker config. Commented bindings for Mesh / Tunnel.
 ```
 
-The split matters: **`api.ts` knows nothing about Bun or Cloudflare**. It
-takes a `ClientConfig` and returns an `ApiClient`. Both the Bun script and
-the Worker import the same file. This is what makes local testing possible.
+**Why this split matters**: `api.ts`, `agent.ts`, and `app.ts` know nothing
+about Bun or Cloudflare. They take a `ClientConfig` and a Web-standard
+`Request`. The adapter layer (`server.ts`, `worker.ts`) is the only place
+that talks to its host.
 
 ## Setup
 
 ```bash
 bun install
-cp .env.example .env       # fill in OPENAI_BASE_URL and OPENAI_API_KEY
-bun run test:api           # connect to VPN first; runs list-models + chat
+cp .env.example .env
+# fill in OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL
+# (laptop dev only) optionally set INTERNAL_PROXY_URL
 ```
 
-For the Worker:
+## Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/` | Lists the routes. |
+| GET | `/models` | Calls upstream `GET /models`. |
+| GET | `/chat?q=...` | Single-turn `generateText` with the query as prompt. |
+| POST | `/agent` | Multi-turn agent loop. Body: `{ messages: CoreMessage[] }`. Tools: `getCurrentTime`, `add`. |
+
+## Testing each option
+
+### Local Bun (precursor to Options 3, 4)
+
+```bash
+bun run dev:server                 # starts http://localhost:3000
+curl localhost:3000/models
+curl 'localhost:3000/chat?q=say%20hi'
+curl -X POST localhost:3000/agent \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"what time is it?"}]}'
+```
+
+### Local Worker emulation (precursor to Options 1, 2)
+
+```bash
+bun run dev:worker                 # workerd on http://localhost:8787
+curl localhost:8787/agent ...
+```
+
+`env.PRIVATE_API` is undefined locally, so the Worker falls back to plain
+`fetch` against `OPENAI_BASE_URL`. Good enough to verify routing.
+
+### Remote Worker with real bindings
+
+```bash
+bun run dev:worker:remote
+```
+
+Runs the same Worker code on the CF edge with real Mesh / Tunnel bindings.
+Use this to verify the private network path before deploying.
+
+### Deploy (Options 1, 2)
 
 ```bash
 bunx wrangler login
 bunx wrangler secret put OPENAI_API_KEY
-bunx wrangler secret put OPENAI_BASE_URL
-bunx wrangler secret put AI_GATEWAY_BASE_URL   # optional
-bun run dev:worker         # local emulation (no real bindings)
-bun run dev:worker:remote  # runs on CF edge with real bindings
+bunx wrangler secret put OPENAI_BASE_URL    # tunnel hostname OR internal name
 bun run deploy
 ```
 
-## Testing strategy
+### Deploy (Options 3, 4)
 
-The challenge: production runs in Cloudflare, but local dev needs to work
-without deploying every change. Solution is **dependency inversion**: nothing
-in `src/api.ts` mentions Cloudflare or Bun. It depends on `fetch` and a
-plain config object.
+Copy the repo to your VPS, `bun install`, set env vars, run
+`bun run --hot src/server.ts` under a process supervisor (systemd / pm2).
+For Option 3, run `cloudflared tunnel run` next to it. For Option 4, point
+DNS at the VPS IP directly.
 
-| Goal | How | Needs VPN? |
-|---|---|---|
-| Unit test `api.ts` logic | Call `createClient({ fetch: stubFetch, ... })` and assert. No network. | No |
-| Test real API end-to-end | `bun run test:api` | Yes (on laptop) |
-| Test Worker handler locally | `wrangler dev` → curl `localhost:8787/chat`. `env.PRIVATE_API` is undefined, so code falls through to plain `fetch` against `OPENAI_BASE_URL`. | Yes (on laptop) |
-| Test Mesh / VPC binding | `wrangler dev --remote` runs the Worker in real Cloudflare with the real binding. You're hitting your prod-shaped infra. | No (network is on CF side) |
-| Staging | Deploy to a separate Worker (`wrangler deploy --env staging`). | No |
+## On `INTERNAL_PROXY_URL`
 
-Dev loop:
-
-1. **Iterate on `src/api.ts`** with the Bun script + VPN. Fastest feedback.
-2. Once happy, run `wrangler dev` to verify the Worker handler routes
-   correctly, still hitting the API directly.
-3. Once the Mesh binding is configured in `wrangler.toml`, use
-   `wrangler dev --remote` to test the real private-network path.
-
-You almost never debug Cloudflare-bound code by writing Cloudflare-bound
-code. You debug the **business logic** in plain TypeScript, and the binding
-is a one-line config the Worker layer reads.
+Don't use the global `HTTPS_PROXY` env var — it would also route `bun install`,
+npm registry, telemetry, etc. through your corporate proxy. Instead set
+`INTERNAL_PROXY_URL` and only requests to `OPENAI_BASE_URL`'s hostname are
+proxied. See `src/proxy-fetch.ts`. The Worker doesn't need this at all —
+it reaches the private network via Mesh/Tunnel service bindings instead.

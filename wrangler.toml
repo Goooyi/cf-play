@@ -16,11 +16,16 @@ OPENAI_MODEL = "gpt-5.4"
 #   bunx wrangler secret put OPENAI_API_KEY
 #   bunx wrangler secret put OPENAI_BASE_URL
 #   bunx wrangler secret put AI_GATEWAY_BASE_URL   # optional
+#
+# For Option 2 (Tunnel), OPENAI_BASE_URL is the tunnel's public hostname,
+# e.g. https://internal-llm.your-domain.com/v1 — Cloudflare routes that
+# hostname through the tunnel to the cloudflared connector inside the
+# corp network. No extra binding needed; the Worker just fetches it.
 
-# ── Optional: Workers VPC / Mesh service binding ──────────────────────────
-# Once a Mesh node is registered inside the company network and a VPC
-# service is published, uncomment the binding below. The Worker will then
-# route fetches through env.PRIVATE_API automatically.
+# ── Optional: Workers VPC / Mesh service binding (Option 1) ───────────────
+# Use this only if you've set up a Cloudflare Mesh network with a VPC
+# service published. For a single private endpoint, Cloudflare Tunnel
+# (Option 2) is simpler — see comment block above.
 #
 # [[vpc_services]]
 # binding = "PRIVATE_API"

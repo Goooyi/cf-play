@@ -7,8 +7,11 @@ export type ClientConfig = {
   modelId: string;
   requestTimeoutMs: number;
   // Inject a custom fetch — used in Workers to route through a VPC/Mesh
-  // service binding instead of going out to the public internet.
-  fetch?: typeof fetch;
+  // service binding, and in Bun to route through a hostname-scoped proxy.
+  // Use a plain function signature (not `typeof fetch`) so both Workers'
+  // `Fetcher.fetch` and our proxy wrapper satisfy it — `typeof fetch` adds
+  // a `.preconnect` method that neither implementation provides.
+  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 };
 
 export type ChatResult = { text: string; usage: LanguageModelUsage };
@@ -19,16 +22,25 @@ export type ApiClient = {
   listModels(): Promise<ModelInfo[]>;
 };
 
+// Shared provider factory. Both createClient (single-shot calls) and the
+// agent loop in src/agent.ts build their model from this. Keeps baseURL
+// normalization and custom-fetch wiring in one place.
+export function buildProvider(config: ClientConfig) {
+  return createOpenAICompatible({
+    name: "internal",
+    baseURL: config.baseURL.replace(/\/$/, ""),
+    apiKey: config.apiKey,
+    // The SDK's `fetch` type is `typeof fetch` (includes `.preconnect`).
+    // Our loose FetchFn omits that; the SDK never calls `.preconnect`, so
+    // the cast is safe.
+    fetch: (config.fetch ?? fetch) as typeof fetch,
+  });
+}
+
 export function createClient(config: ClientConfig): ApiClient {
   const baseURL = config.baseURL.replace(/\/$/, "");
   const httpFetch = config.fetch ?? fetch;
-
-  const provider = createOpenAICompatible({
-    name: "internal",
-    baseURL,
-    apiKey: config.apiKey,
-    fetch: httpFetch,
-  });
+  const provider = buildProvider(config);
 
   return {
     async chat(prompt) {

@@ -13,7 +13,8 @@ export interface Env {
 function configFromEnv(env: Env): ClientConfig {
   const baseURL = env.AI_GATEWAY_BASE_URL ?? env.OPENAI_BASE_URL;
 
-  const boundFetch: typeof fetch | undefined = env.PRIVATE_API
+  // Inferred type matches ClientConfig.fetch (the loose function shape).
+  const boundFetch: ClientConfig["fetch"] = env.PRIVATE_API
     ? (input, init) => env.PRIVATE_API!.fetch(input as RequestInfo, init)
     : undefined;
 
