@@ -89,6 +89,7 @@ cp .env.example .env
 | GET | `/models` | Calls upstream `GET /models`. |
 | GET | `/chat?q=...` | Single-turn `generateText` with the query as prompt. |
 | POST | `/agent` | Multi-turn agent loop. Body: `{ messages: CoreMessage[] }`. Tools: `getCurrentTime`, `add`. |
+| GET | `/doc` | OpenAPI 3.1 spec (JSON). Paste into [Swagger Editor](https://editor.swagger.io) for interactive docs. |
 
 ## Testing each option
 
